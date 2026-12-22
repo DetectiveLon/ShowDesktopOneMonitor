@@ -329,6 +329,7 @@ namespace ShowDesktopOneMonitor
             private readonly Button _updateButton;
             private readonly Button _laterButton;
             private readonly Button _githubButton;
+            private readonly Font _headerFont;
             private CancellationTokenSource? _cts;
             private bool _updating;
 
@@ -344,10 +345,11 @@ namespace ShowDesktopOneMonitor
                 StartPosition = FormStartPosition.CenterScreen;
                 ClientSize = new Size(460, 320);
 
+                _headerFont = new Font(Font, FontStyle.Bold);
                 var header = new Label
                 {
                     Text = $"A new version is available: {update.TagName}",
-                    Font = new Font(Font, FontStyle.Bold),
+                    Font = _headerFont,
                     Location = new Point(16, 14),
                     Size = new Size(428, 22),
                 };
@@ -475,6 +477,7 @@ namespace ShowDesktopOneMonitor
                 {
                     _cts?.Cancel();
                     _cts?.Dispose();
+                    _headerFont.Dispose();
                 }
                 base.Dispose(disposing);
             }

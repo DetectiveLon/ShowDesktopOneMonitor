@@ -34,6 +34,7 @@ namespace ShowDesktopOneMonitor
         private long _toggleSequence;
         private UpdateInfo? _availableUpdate;
         private ToolStripMenuItem? _updateMenuItem;
+        private Font? _updateMenuFont;
         private bool _updateBalloonActive;
         private bool _checkingUpdate;
 
@@ -167,10 +168,11 @@ namespace ShowDesktopOneMonitor
         private ContextMenuStrip BuildTrayMenu()
         {
             var menu = new ContextMenuStrip();
+            _updateMenuFont = new Font(menu.Font, FontStyle.Bold);
             _updateMenuItem = new ToolStripMenuItem("Update available...")
             {
                 Visible = false,
-                Font = new Font(menu.Font, FontStyle.Bold),
+                Font = _updateMenuFont,
             };
             _updateMenuItem.Click += (s, e) => ShowAvailableUpdate();
             menu.Items.Add(_updateMenuItem);
@@ -899,6 +901,7 @@ namespace ShowDesktopOneMonitor
                 _hotKeys.Dispose();
                 _winDHook.Dispose();
                 _trayIcon.ContextMenuStrip?.Dispose();
+                _updateMenuFont?.Dispose();
                 _trayIcon.Dispose();
             }
 

@@ -4,7 +4,7 @@
 ; self-contained single-file publish in ..\publish\ShowDesktopOneMonitor.exe
 
 #ifndef AppVersion
-  #define AppVersion "2.2.1"
+  #define AppVersion "2.2.2"
 #endif
 
 #define AppName "Show Desktop on One Monitor"
@@ -68,7 +68,13 @@ procedure StopRunningApp;
 var
   ResultCode: Integer;
 begin
-  Exec('taskkill.exe', '/IM "{#AppExeName}" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM "{#AppExeName}" /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  { Exit code 0 = terminated, 128 = not running. Anything else (e.g. Access
+    Denied when the app is running elevated in administrator mode) needs
+    elevation to stop the process before files can be removed. }
+  if (ResultCode <> 0) and (ResultCode <> 128) then
+    ShellExec('runas', 'taskkill.exe', '/IM "{#AppExeName}" /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
 end;
 
 function AdminTaskExists: Boolean;

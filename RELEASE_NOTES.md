@@ -2,11 +2,9 @@
 
 ### Bug fixes
 
-- **Stopped taskbar icons from flashing when toggling/restoring windows:**
-  - Restoring multiple windows now uses `ShowWindowAsync(SW_SHOWNOACTIVATE)` instead of `SW_RESTORE` so restored windows don't fight each other for foreground activation.
-  - Focusing the topmost restored window now attaches briefly to the foreground thread before calling `SetForegroundWindow`, avoiding Windows' foreground-lock taskbar flash.
-  - Increased the initial minimize wait window from `150ms` to `250ms` so slower Electron/browser windows finish minimizing cleanly before the `SW_FORCEMINIMIZE` fallback runs.
-- **Borderless-fullscreen restore fix:** `IsBorderlessFullscreenWindow` now uses `GetWindowPlacement().NormalPosition` (via `GetRect()`) so a minimized borderless game stays matched on the second press to restore it.
+- **Uninstaller now reliably closes the running app before uninstalling:**
+  - `StopRunningApp` now uses `taskkill /IM ShowDesktopOneMonitor.exe /F /T`, falls back to an elevated (`runas`) `taskkill` if access is denied (e.g., when the app is running in administrator mode), and waits briefly so Windows releases the `.exe` file lock before removing files.
+- **Minor cleanup:** Explicitly disposed bold `Font` instances in the tray update menu item and update dialog.
 
 ### Downloads
 
@@ -15,5 +13,5 @@
 
 ### Notes
 
-- Includes all v2.2.0 features (in-app GitHub updater, Valorant/windowed-fullscreen minimize fix, Start Menu trigger fixes).
+- Includes all v2.2.0 and v2.2.1 features and fixes (in-app GitHub updater, Valorant/windowed-fullscreen minimize & restore fixes, Start Menu trigger fixes, and taskbar flash fixes).
 - GPL-3.0, same as upstream.

@@ -33,9 +33,11 @@ namespace FrigoTab
             bool appWindowStyle,
             bool toolWindowStyle,
             bool hasVisiblePopup,
-            bool isAltTab)
+            bool isAltTab,
+            bool isShellWindow = false,
+            bool isBorderlessFullscreen = false)
         {
-            if (cloaked || !visible || noActivate)
+            if (isShellWindow || cloaked || !visible || noActivate)
                 return WindowTypeClass.Hidden;
 
             if (disabled && !hasVisiblePopup)
@@ -50,7 +52,42 @@ namespace FrigoTab
             if (toolWindowStyle)
                 return WindowTypeClass.ToolWindow;
 
-            return isAltTab ? WindowTypeClass.AppWindow : WindowTypeClass.Hidden;
+            if (isAltTab)
+                return WindowTypeClass.AppWindow;
+
+            // Borderless/windowed-fullscreen games (e.g., Unreal Engine games
+            // such as Valorant) can own helper/overlay popups that cause the
+            // strict Alt+Tab owner-chain check to return false, leaving them
+            // unminimized underneath everything else like a second desktop.
+            if (isBorderlessFullscreen)
+                return WindowTypeClass.AppWindow;
+
+            return WindowTypeClass.Hidden;
+        }
+
+        private static readonly HashSet<string> ShellWindowClasses =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "Progman",
+                "WorkerW",
+                "Shell_TrayWnd",
+                "Shell_SecondaryTrayWnd",
+                "Shell_InputSwitchTopLevelWindow",
+                "Windows.UI.Core.CoreWindow",
+                "TopLevelWindowForOverflowXamlIsland",
+                "XamlExplorerHostIslandWindow",
+                "NotifyIconOverflowWindow",
+                "DV2ControlHost",
+                "TaskListThumbnailWnd",
+                "MultitaskingViewFrame",
+                "ForegroundStaging",
+                "EdgeUiInputTopWndClass",
+                "EdgeUiInputWndClass",
+            };
+
+        public static bool IsShellWindowClass(string? className)
+        {
+            return !string.IsNullOrEmpty(className) && ShellWindowClasses.Contains(className);
         }
     }
 
@@ -92,12 +129,17 @@ namespace FrigoTab
             if (!IsWindowVisible(handle))
                 return WindowTypeClass.Hidden;
 
+            string className = handle.GetClassName();
+            if (WindowClassifier.IsShellWindowClass(className))
+                return WindowTypeClass.Hidden;
+
             WindowStyles style = handle.GetWindowStyles();
             WindowExStyles ex = handle.GetWindowExStyles();
 
             bool disabled = style.HasFlag(WindowStyles.Disabled);
             bool hasVisiblePopup = HasVisiblePopup(handle);
             bool isAltTab = false;
+            bool isBorderlessFullscreen = false;
 
             // Only walk the owner chain when the cheap style flags do not
             // already decide the result.
@@ -106,7 +148,13 @@ namespace FrigoTab
                 ex.HasFlag(WindowExStyles.ToolWindow) ||
                 (disabled && !hasVisiblePopup);
             if (!stylesDecide)
+            {
                 isAltTab = IsAltTabWindow(handle);
+                if (!isAltTab && !ex.HasFlag(WindowExStyles.NoActivate))
+                {
+                    isBorderlessFullscreen = IsBorderlessFullscreenWindow(handle);
+                }
+            }
 
             return WindowClassifier.Classify(
                 cloaked: false,
@@ -116,7 +164,40 @@ namespace FrigoTab
                 appWindowStyle: ex.HasFlag(WindowExStyles.AppWindow),
                 toolWindowStyle: ex.HasFlag(WindowExStyles.ToolWindow),
                 hasVisiblePopup: hasVisiblePopup,
-                isAltTab: isAltTab);
+                isAltTab: isAltTab,
+                isShellWindow: false,
+                isBorderlessFullscreen: isBorderlessFullscreen);
+        }
+
+        private static bool IsBorderlessFullscreenWindow(WindowHandle handle)
+        {
+            // Only consider unowned top-level windows (or root windows) so we
+            // don't accidentally treat an owned overlay as a game window.
+            if (GetWindow(handle, 4 /* GW_OWNER */) != IntPtr.Zero)
+                return false;
+
+            // Must be able to be minimized/shown normally; skip tiny/invisible
+            // tool windows. Check whether the window covers almost the whole
+            // monitor it belongs to.
+            if (!GetWindowRect(handle, out RawRect rect))
+                return false;
+
+            int width = rect.Right - rect.Left;
+            int height = rect.Bottom - rect.Top;
+            if (width <= 0 || height <= 0)
+                return false;
+
+            System.Drawing.Rectangle screenBounds = handle.GetScreen().Bounds;
+            return width >= screenBounds.Width - 2 && height >= screenBounds.Height - 2;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawRect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
         }
 
         private static bool HasVisiblePopup(WindowHandle handle)
@@ -172,6 +253,9 @@ namespace FrigoTab
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(WindowHandle hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(WindowHandle hWnd, out RawRect lpRect);
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(WindowHandle hWnd, WindowAttribute dwAttribute, out int pvAttribute, int cbAttribute);

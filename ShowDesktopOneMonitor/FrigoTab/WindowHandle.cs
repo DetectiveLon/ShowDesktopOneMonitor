@@ -33,8 +33,8 @@ namespace FrigoTab {
         public static bool operator != (WindowHandle h1, WindowHandle h2) => h1.handle != h2.handle;
 
         public bool IsValidWindow () => handle != IntPtr.Zero && IsWindow(this);
-        public bool IsMinimizedWindow () => GetWindowStyles().HasFlag(WindowStyles.Minimize);
-        public bool IsVisibleWindow () => GetWindowStyles().HasFlag(WindowStyles.Visible);
+        public bool IsMinimizedWindow () => IsIconic(this) || GetWindowStyles().HasFlag(WindowStyles.Minimize);
+        public bool IsVisibleWindow () => IsWindowVisible(this) || GetWindowStyles().HasFlag(WindowStyles.Visible);
 
         [DllImport("user32.dll")]
         public static extern WindowHandle GetForegroundWindow ();
@@ -51,23 +51,42 @@ namespace FrigoTab {
         public IntPtr GetHandle () => this.handle;
 
         public void SetForeground () {
-            if( GetWindowStyles().HasFlag(WindowStyles.Minimize) ) {
+            if( IsMinimizedWindow() ) {
                 ShowWindow(this, ShowWindowCommand.Restore);
             }
-            keybd_event(0, 0, 0, 0);
             SetForegroundWindow(this);
         }
         public void SetMinimizeWindow ()
         {
             if (IsValidWindow() && IsVisibleWindow() && !IsMinimizedWindow()) {
-                ShowWindow(this, ShowWindowCommand.Minimize);
+                // SW_SHOWMINNOACTIVE avoids activating the next window in
+                // Z-order (which can jump focus to another monitor or the
+                // taskbar/Start menu). ShowWindowAsync also prevents a busy
+                // game render thread from stalling our UI thread.
+                ShowWindowAsync(this, ShowWindowCommand.ShowMinNoActive);
+            }
+        }
+        public void ForceMinimizeWindow ()
+        {
+            if (IsValidWindow() && IsVisibleWindow() && !IsMinimizedWindow()) {
+                // Borderless/windowed-fullscreen games (e.g., Unreal Engine
+                // titles such as Valorant) can ignore SW_SHOWMINNOACTIVE.
+                // SW_FORCEMINIMIZE works on windows without WS_MINIMIZEBOX
+                // and unresponsive message loops, and never injects keystrokes.
+                ShowWindowAsync(this, ShowWindowCommand.ForceMinimize);
             }
         }
         public void SetRestoreWindow ()
         {
             if (IsValidWindow() && IsMinimizedWindow()) {
-                ShowWindow(this, ShowWindowCommand.Restore);
+                ShowWindowAsync(this, ShowWindowCommand.Restore);
             }
+        }
+
+        public string GetClassName () {
+            StringBuilder text = new StringBuilder(256);
+            GetClassName(this, text, text.Capacity);
+            return text.ToString();
         }
 
         public string GetWindowText () {
@@ -118,7 +137,9 @@ namespace FrigoTab {
             ShowMinimized = 2,
             ShowMaximized = 3,
             Minimize = 6,
-            Restore = 9
+            ShowMinNoActive = 7,
+            Restore = 9,
+            ForceMinimize = 11
 
         }
 
@@ -158,10 +179,19 @@ namespace FrigoTab {
         private static extern bool ShowWindow (WindowHandle hWnd, ShowWindowCommand nCmdShow);
 
         [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow (WindowHandle hWnd);
+        private static extern bool ShowWindowAsync (WindowHandle hWnd, ShowWindowCommand nCmdShow);
 
         [DllImport("user32.dll")]
-        private static extern void keybd_event (byte bVk, byte bScan, int dwFlags, int dwExtraInfo);
+        private static extern bool IsIconic (WindowHandle hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible (WindowHandle hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName (WindowHandle hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow (WindowHandle hWnd);
 
         [DllImport("user32.dll")]
         private static extern bool PostMessage (WindowHandle hWnd, WindowMessages msg, IntPtr wParam, IntPtr lParam);

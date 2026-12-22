@@ -60,6 +60,10 @@ namespace ShowDesktopOneMonitor
         private const int WM_APP = 0x8000;
         private const int WM_QUEUE_TOGGLE = WM_APP + 0x21;
         private const int WM_RECOVER = WM_APP + 0x22;
+        private const int WM_QUEUE_ACTION = WM_APP + 0x23;
+
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _uiActions =
+            new System.Collections.Concurrent.ConcurrentQueue<Action>();
 
         private readonly HotkeyWindow _window;
         private int _id = 1;
@@ -108,7 +112,26 @@ namespace ShowDesktopOneMonitor
             return PostMessage(_window.Handle, WM_RECOVER, IntPtr.Zero, IntPtr.Zero);
         }
 
+        /// <summary>
+        /// Posts an arbitrary callback to run on the UI thread that owns
+        /// the hidden message window (safe from thread-pool threads).
+        /// </summary>
+        public bool QueueUiAction(Action action)
+        {
+            _uiActions.Enqueue(action);
+            return PostMessage(_window.Handle, WM_QUEUE_ACTION, IntPtr.Zero, IntPtr.Zero);
+        }
+
         private void HandleQueuedToggle() => HotKeyPressed?.Invoke();
+
+        private void HandleQueuedActions()
+        {
+            while (_uiActions.TryDequeue(out Action? action))
+            {
+                try { action(); }
+                catch { /* queued action must not break the window proc */ }
+            }
+        }
 
         private void HandleQueuedRecover()
         {
@@ -192,6 +215,11 @@ namespace ShowDesktopOneMonitor
                 if (m.Msg == WM_RECOVER)
                 {
                     Owner.HandleQueuedRecover();
+                    return;
+                }
+                if (m.Msg == WM_QUEUE_ACTION)
+                {
+                    Owner.HandleQueuedActions();
                     return;
                 }
                 base.WndProc(ref m);

@@ -36,14 +36,30 @@ namespace ShowDesktopOneMonitor
             return processId;
         }
 
+        public static IntPtr GetForegroundWindowHandle() => GetForegroundWindow();
+
+        public static bool IsWinKeyDown()
+        {
+            const int VkLWin = 0x5B;
+            const int VkRWin = 0x5C;
+            return (GetAsyncKeyState(VkLWin) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VkRWin) & 0x8000) != 0;
+        }
+
         /// <summary>
         /// Gives the desktop window foreground focus on the target screen.
         ///
         /// Upstream issue #17: after the shortcut minimized everything,
         /// Alt+Tab picked the second-most-recent window instead of the
         /// most recent one, because activation still belonged to the
-        /// just-minimized window. Activating the desktop (Progman)
-        /// makes Alt+Tab behave as if the user had clicked the desktop.
+        /// just-minimized window. Activating the desktop (Progman or
+        /// WorkerW) makes Alt+Tab behave as if the user had clicked the
+        /// desktop.
+        ///
+        /// Never synthesize an Alt (VK_MENU) key press and never focus
+        /// Shell_TrayWnd / Shell_SecondaryTrayWnd: doing so while Win is
+        /// held or across monitors caused the Windows Start menu to pop
+        /// open on the primary monitor.
         /// </summary>
         public static bool FocusDesktop(Screen screen)
         {
@@ -73,32 +89,20 @@ namespace ShowDesktopOneMonitor
             if (activated && GetForegroundWindow() == desktop)
                 return true;
 
-            // Fallback: the classic Alt key press resets the foreground
-            // lock so SetForegroundWindow is allowed to succeed.
-            keybd_event(0x12, 0, 0, 0); // VK_MENU down
-            keybd_event(0x12, 0, 2, 0); // VK_MENU up (KEYEVENTF_KEYUP)
             return SetForegroundWindow(desktop);
         }
 
         private static IntPtr FindDesktopWindow(Screen screen)
         {
-            IntPtr progman = FindWindow("Progman", null);
-            if (progman != IntPtr.Zero)
-                return progman;
-
-            // Per-monitor fallbacks. Windows 11 has one WorkerW behind
-            // the icons per monitor and a Shell_SecondaryTrayWnd per
-            // extra monitor, so plain FindWindow could pick the wrong
-            // monitor's window. Match by rectangle instead.
+            // Prefer a visible desktop WorkerW hosting SHELLDLL_DefView on
+            // the target screen, then Progman. Intentionally do NOT fall back
+            // to Shell_TrayWnd or Shell_SecondaryTrayWnd (those own the
+            // taskbar/Start button).
             IntPtr byRect = FindWindowOnScreen("WorkerW", screen);
             if (byRect != IntPtr.Zero)
                 return byRect;
 
-            byRect = FindWindowOnScreen("Shell_SecondaryTrayWnd", screen);
-            if (byRect != IntPtr.Zero)
-                return byRect;
-
-            return FindWindowOnScreen("Shell_TrayWnd", screen);
+            return FindWindow("Progman", null);
         }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -108,10 +112,15 @@ namespace ShowDesktopOneMonitor
             IntPtr found = IntPtr.Zero;
             EnumWindows((hWnd, lParam) =>
             {
+                if (!IsWindowVisible(hWnd))
+                    return true;
                 if (GetClassName(hWnd, classNameBuffer, classNameBuffer.Length) == 0)
                     return true;
                 if (!string.Equals(classNameBuffer.ToString(), className,
                         StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(className, "WorkerW", StringComparison.OrdinalIgnoreCase) &&
+                    FindWindowEx(hWnd, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
                     return true;
                 if (!GetWindowRect(hWnd, out RECT rect))
                     return true;
@@ -146,6 +155,12 @@ namespace ShowDesktopOneMonitor
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string? lpszClass, string? lpszWindow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -165,7 +180,7 @@ namespace ShowDesktopOneMonitor
         private static extern uint GetCurrentThreadId();
 
         [DllImport("user32.dll")]
-        private static extern void keybd_event(byte bVk, byte bScan, int dwFlags, int dwExtraInfo);
+        private static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("user32.dll")]
         private static extern bool EnumWindows(EnumWindowsProc enumFunc, IntPtr lParam);

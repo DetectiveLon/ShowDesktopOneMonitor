@@ -177,6 +177,77 @@ public class WindowClassifierTests
             hasVisiblePopup: false, isAltTab: false);
         Assert.Equal(WindowTypeClass.AppWindow, type);
     }
+
+    [Fact]
+    public void ShellDesktopWindowsAreAlwaysExcluded()
+    {
+        Assert.True(WindowClassifier.IsShellWindowClass("Progman"));
+        Assert.True(WindowClassifier.IsShellWindowClass("WorkerW"));
+        Assert.True(WindowClassifier.IsShellWindowClass("Shell_TrayWnd"));
+        Assert.True(WindowClassifier.IsShellWindowClass("Shell_SecondaryTrayWnd"));
+        Assert.False(WindowClassifier.IsShellWindowClass("UnrealWindow"));
+
+        var type = WindowClassifier.Classify(
+            cloaked: false, disabled: false, visible: true, noActivate: false,
+            appWindowStyle: true, toolWindowStyle: false,
+            hasVisiblePopup: false, isAltTab: true,
+            isShellWindow: true);
+        Assert.Equal(WindowTypeClass.Hidden, type);
+    }
+
+    [Fact]
+    public void BorderlessFullscreenWindowIsStillMinimizedWhenAltTabCheckFails()
+    {
+        // Valorant / Unreal Engine windowed-fullscreen windows can own helper
+        // popups that make IsAltTabWindow return false.
+        var type = WindowClassifier.Classify(
+            cloaked: false, disabled: false, visible: true, noActivate: false,
+            appWindowStyle: false, toolWindowStyle: false,
+            hasVisiblePopup: false, isAltTab: false,
+            isShellWindow: false, isBorderlessFullscreen: true);
+        Assert.Equal(WindowTypeClass.AppWindow, type);
+    }
+}
+
+public class UpdaterTests
+{
+    [Fact]
+    public void VersionParsingAndComparisonWorkForGitHubTags()
+    {
+        Assert.Equal(new Version(2, 2, 0), Updater.ParseVersion("v2.2.0"));
+        Assert.Equal(new Version(2, 10, 3), Updater.ParseVersion("2.10.3"));
+        Assert.Equal(new Version(3, 0, 0), Updater.ParseVersion("v3.0.0-beta.1"));
+        Assert.Null(Updater.ParseVersion("not-a-version"));
+
+        Assert.True(Updater.IsNewerVersion(new Version(2, 1, 0), "v2.2.0"));
+        Assert.False(Updater.IsNewerVersion(new Version(2, 2, 0), "v2.2.0"));
+        Assert.False(Updater.IsNewerVersion(new Version(2, 2, 0), "v2.1.9"));
+    }
+
+    [Fact]
+    public void OnlyHttpsGitHubUrlsAreAllowed()
+    {
+        Assert.True(Updater.IsAllowedDownloadUrl("https://github.com/DetectiveLon/ShowDesktopOneMonitor/releases/download/v2.2.0/app.zip"));
+        Assert.True(Updater.IsAllowedDownloadUrl("https://objects.githubusercontent.com/abc/file.exe"));
+        Assert.True(Updater.IsAllowedDownloadUrl("https://release-assets.githubusercontent.com/abc/file.exe"));
+        Assert.False(Updater.IsAllowedDownloadUrl("http://github.com/DetectiveLon/ShowDesktopOneMonitor/releases"));
+        Assert.False(Updater.IsAllowedDownloadUrl("https://evil.example.com/app.exe"));
+    }
+
+    [Fact]
+    public void AssetSelectionMatchesInstalledVsPortableMode()
+    {
+        var assets = new[]
+        {
+            new ReleaseAsset("ShowDesktopOneMonitor-Setup-v2.2.0.exe",
+                "https://github.com/DetectiveLon/ShowDesktopOneMonitor/releases/download/v2.2.0/ShowDesktopOneMonitor-Setup-v2.2.0.exe", 1000),
+            new ReleaseAsset("ShowDesktopOneMonitor-v2.2.0-win-x64.zip",
+                "https://github.com/DetectiveLon/ShowDesktopOneMonitor/releases/download/v2.2.0/ShowDesktopOneMonitor-v2.2.0-win-x64.zip", 900),
+        };
+
+        Assert.Equal("ShowDesktopOneMonitor-Setup-v2.2.0.exe", Updater.SelectAsset(assets, isInstalled: true)?.Name);
+        Assert.Equal("ShowDesktopOneMonitor-v2.2.0-win-x64.zip", Updater.SelectAsset(assets, isInstalled: false)?.Name);
+    }
 }
 
 public class AdminTaskTests
@@ -208,6 +279,7 @@ public class SettingsStoreTests
     {
         var settings = AppSettings.Default;
         Assert.False(settings.UseWinDOverride);
+        Assert.True(settings.CheckForUpdates);
         Assert.Equal("D", settings.HotkeyKey);
         Assert.Equal((int)(KeyModifiers.Windows | KeyModifiers.Shift), settings.Modifiers);
     }

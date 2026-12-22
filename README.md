@@ -43,8 +43,12 @@ show desktop.*
   menu). It uses the per-user Run key at logon, so it works on
   Windows 11 with no Task Scheduler setup.
 - Configurable shortcut (see below).
-- Tray icon with a menu: manual trigger, Settings, Start with Windows, Exit.
-  Double-click the tray icon to open Settings.
+- **Simple GitHub updater:** optionally checks GitHub Releases on startup and
+  lets you update straight from the tray menu (**Check for updates...** /
+  **Update to vX.Y.Z...**) or Settings. Installed copies update via the
+  installer; portable copies replace the exe and relaunch automatically.
+- Tray icon with a menu: manual trigger, Settings, Start with Windows, Check
+  for updates, Exit. Double-click the tray icon to open Settings.
 - Errors are logged in English to
   `%LocalAppData%\ShowDesktopOneMonitor\error.log` instead of showing
   the Windows crash dialog.

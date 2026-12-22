@@ -63,6 +63,13 @@ namespace ShowDesktopOneMonitor
         public const int VkX = 0x58;
         public const int VkLWin = 0x5B;
         public const int VkRWin = 0x5C;
+        /// <summary>
+        /// Unassigned virtual-key code (same default menu mask key as
+        /// AutoHotkey's #MenuMaskKey). Sending a down+up pair while Win is
+        /// held tells Windows a Win chord occurred so releasing Win will
+        /// neither open the Start menu nor leave Win stuck down.
+        /// </summary>
+        public const ushort VkMenuMask = 0xE8;
 
         private const int WH_KEYBOARD_LL = 13;
         private const int WM_KEYDOWN = 0x0100;
@@ -70,6 +77,8 @@ namespace ShowDesktopOneMonitor
         private const int WM_SYSKEYDOWN = 0x0104;
         private const int WM_SYSKEYUP = 0x0105;
         private const int LLKHF_INJECTED = 0x10;
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
 
         private readonly LowLevelKeyboardProc _proc;
         private IntPtr _hookHandle = IntPtr.Zero;
@@ -152,16 +161,21 @@ namespace ShowDesktopOneMonitor
                     if (decision == WinDDecision.TriggerAndSwallow)
                     {
                         _triggeredForPress = true;
-                        _suppressWinUp = true;
                         _swallowDUp = true;
+
+                        // Send an unassigned menu mask key (0xE8) while Win is
+                        // down so releasing Win never triggers the Start menu
+                        // and Win itself never gets stuck down. Only fall back
+                        // to suppressing Win key-up if SendInput fails.
+                        _suppressWinUp = !SendMenuMaskKey();
+
                         try
                         {
                             // Never run the toggle inside the hook:
                             // enumeration takes longer than Windows'
                             // hook dispatch budget, and a timeout makes
-                            // the system bypass the hook (leaking the
-                            // Win key-up into the Start menu). Queue it
-                            // to the UI thread and return immediately.
+                            // the system bypass the hook. Queue it to the
+                            // UI thread and return immediately.
                             if (_queueToggle != null)
                                 _queueToggle();
                             else
@@ -194,6 +208,82 @@ namespace ShowDesktopOneMonitor
 
             return CallNextHookEx(_hookHandle, nCode, wParam, lParam);
         }
+
+        private static bool SendMenuMaskKey()
+        {
+            var inputs = new INPUT[]
+            {
+                new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT { wVk = VkMenuMask, wScan = 0, dwFlags = 0, time = 0, dwExtraInfo = IntPtr.Zero },
+                    },
+                },
+                new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT { wVk = VkMenuMask, wScan = 0, dwFlags = KEYEVENTF_KEYUP, time = 0, dwExtraInfo = IntPtr.Zero },
+                    },
+                },
+            };
+
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+            return sent == inputs.Length;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)]
+            public MOUSEINPUT mi;
+            [FieldOffset(0)]
+            public KEYBDINPUT ki;
+            [FieldOffset(0)]
+            public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
         private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 

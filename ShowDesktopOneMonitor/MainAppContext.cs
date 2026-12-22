@@ -31,6 +31,11 @@ namespace ShowDesktopOneMonitor
         private AppSettings _settings;
         private bool _disposed;
         private readonly bool _elevatedLaunch;
+        private long _toggleSequence;
+        private UpdateInfo? _availableUpdate;
+        private ToolStripMenuItem? _updateMenuItem;
+        private bool _updateBalloonActive;
+        private bool _checkingUpdate;
 
         public MainAppContext()
         {
@@ -69,6 +74,14 @@ namespace ShowDesktopOneMonitor
             };
             _trayIcon.ContextMenuStrip = BuildTrayMenu();
             _trayIcon.DoubleClick += (s, e) => OpenSettings();
+            _trayIcon.BalloonTipClicked += (s, e) =>
+            {
+                if (_updateBalloonActive && _availableUpdate != null)
+                {
+                    _updateBalloonActive = false;
+                    ShowAvailableUpdate();
+                }
+            };
 
             _hotKeys = new HotKeyManager();
             _hotKeys.HotKeyPressed += ToggleFromCursor;
@@ -125,6 +138,15 @@ namespace ShowDesktopOneMonitor
                     catch { /* instance may have exited already */ }
                 });
             }
+
+            if (_settings.CheckForUpdates)
+            {
+                Task.Delay(8000).ContinueWith(_ =>
+                {
+                    if (!_disposed)
+                        _hotKeys.QueueUiAction(() => _ = CheckForUpdatesAsync(manual: false));
+                });
+            }
         }
 
         private static Icon LoadAppIcon()
@@ -145,6 +167,13 @@ namespace ShowDesktopOneMonitor
         private ContextMenuStrip BuildTrayMenu()
         {
             var menu = new ContextMenuStrip();
+            _updateMenuItem = new ToolStripMenuItem("Update available...")
+            {
+                Visible = false,
+                Font = new Font(menu.Font, FontStyle.Bold),
+            };
+            _updateMenuItem.Click += (s, e) => ShowAvailableUpdate();
+            menu.Items.Add(_updateMenuItem);
             menu.Items.Add("Show desktop on current monitor", null, (s, e) => ToggleFromCursor());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Settings...", null, (s, e) => OpenSettings());
@@ -181,6 +210,7 @@ namespace ShowDesktopOneMonitor
                 }
             };
             menu.Items.Add(startupItem);
+            menu.Items.Add("Check for updates...", null, (s, e) => _ = CheckForUpdatesAsync(manual: true));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Exit", null, (s, e) =>
             {
@@ -192,9 +222,84 @@ namespace ShowDesktopOneMonitor
 
         private void OpenSettings()
         {
-            using var form = new SettingsForm(_settings);
+            using var form = new SettingsForm(_settings, () => _ = CheckForUpdatesAsync(manual: true));
             if (form.ShowDialog() == DialogResult.OK && form.ResultSettings != null)
                 ApplySettings(form.ResultSettings, showErrors: true);
+        }
+
+        private async Task CheckForUpdatesAsync(bool manual)
+        {
+            if (_checkingUpdate || _disposed)
+                return;
+            _checkingUpdate = true;
+
+            try
+            {
+                UpdateInfo? update = await Updater.CheckForUpdateAsync();
+                if (_disposed)
+                    return;
+
+                if (update == null)
+                {
+                    if (manual)
+                    {
+                        MessageBox.Show(
+                            $"You're up to date ({Updater.CurrentVersionText}).",
+                            "Show Desktop on One Monitor",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    }
+                    return;
+                }
+
+                _availableUpdate = update;
+                if (_updateMenuItem != null)
+                {
+                    _updateMenuItem.Text = $"Update to {update.TagName}...";
+                    _updateMenuItem.Visible = true;
+                }
+                _trayIcon.Text = $"Show Desktop ({update.TagName} available)";
+
+                if (manual)
+                {
+                    ShowAvailableUpdate();
+                }
+                else
+                {
+                    _updateBalloonActive = true;
+                    ShowTrayBalloon(
+                        $"Update available: {update.TagName} (you have {Updater.CurrentVersionText}). Click to update.",
+                        ToolTipIcon.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogError(ex, "Checking for updates");
+                if (manual && !_disposed)
+                {
+                    MessageBox.Show(
+                        $"Could not check for updates:\n{ex.Message}",
+                        "Show Desktop on One Monitor",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                _checkingUpdate = false;
+            }
+        }
+
+        private void ShowAvailableUpdate()
+        {
+            if (_availableUpdate == null)
+                return;
+
+            Updater.ShowUpdateDialog(null, _availableUpdate, () =>
+            {
+                _trayIcon.Visible = false;
+                Application.Exit();
+            });
         }
 
         private void ApplySettings(AppSettings settings, bool showErrors)
@@ -373,6 +478,7 @@ namespace ShowDesktopOneMonitor
                 return;
 
             Screen screen = screens[index];
+            long sequence = ++_toggleSequence;
 
             List<WindowHandle> windows = GetWindowsOnScreen(screen);
             List<DesktopWindowID> current = windows.Select(h => new DesktopWindowID(h)).ToList();
@@ -385,7 +491,7 @@ namespace ShowDesktopOneMonitor
 
             LogToggle(
                 $"screen={screen.DeviceName} action={action} " +
-                $"current=[{string.Join(",", current.Select(w => $"{w.WindowHandle:X}/{(w.WindowStyle == WindowStyles.Minimize ? "min" : "vis")}"))}] " +
+                $"current=[{string.Join(",", current.Select(w => $"{w.WindowHandle:X}/{SafeClassName(w.SourceHandleObj)}/{(w.WindowStyle == WindowStyles.Minimize ? "min" : "vis")}"))}] " +
                 $"previous={(previous == null ? "null" : "[" + string.Join(",", previous.Select(w => $"{w.WindowHandle:X}")) + "]")}");
 
             if (action == ToggleAction.Restore && previous != null)
@@ -412,13 +518,62 @@ namespace ShowDesktopOneMonitor
             }
             else
             {
+                // Remember whether the active window was on this monitor before
+                // minimizing. If the user had focus on a different monitor, do
+                // not steal focus away to Progman (which previously contributed
+                // to the Start menu popping open on the primary monitor).
+                IntPtr prevFg = WindowApi.GetForegroundWindowHandle();
+                bool focusWasOnTargetScreen = prevFg == IntPtr.Zero;
+                if (!focusWasOnTargetScreen)
+                {
+                    try
+                    {
+                        focusWasOnTargetScreen =
+                            new WindowHandle(prevFg).GetScreen().Equals(screen);
+                    }
+                    catch
+                    {
+                        focusWasOnTargetScreen = false;
+                    }
+                }
+
                 MinimizeWindows(current);
+
+                // Poll briefly instead of sleeping blindly, so fast windows
+                // complete immediately and slower game windows get a fair
+                // chance to report minimized.
+                WaitForMinimize(current, maxWaitMs: 150);
+
+                // Fallback for stubborn borderless/windowed-fullscreen games
+                // (e.g., Unreal Engine titles like Valorant) that ignore
+                // SW_SHOWMINNOACTIVE. Skip WS_DISABLED windows so modal-owner
+                // behavior (issue #21) is preserved.
+                var stillVisible = current
+                    .Where(w => w.WindowStyle == WindowStyles.Visible &&
+                                !IsWindowDisabled(w.SourceHandleObj) &&
+                                IsStillVisibleUnminimized(w.SourceHandleObj))
+                    .ToList();
+                if (stillVisible.Count > 0)
+                {
+                    foreach (DesktopWindowID w in stillVisible)
+                    {
+                        try
+                        {
+                            w.SourceHandleObj.ForceMinimizeWindow();
+                            LogToggle($"force-minimize handle={w.WindowHandle:X} class={SafeClassName(w.SourceHandleObj)}");
+                        }
+                        catch (Exception ex)
+                        {
+                            LogError(ex, "Force-minimizing a window");
+                        }
+                    }
+                    WaitForMinimize(stillVisible, maxWaitMs: 150);
+                }
 
                 // Remember only the windows that actually minimized.
                 // Some windows refuse minimization from this process
                 // (elevated apps under UIPI, modal owners); basing the
                 // next toggle on those would block restore forever.
-                Thread.Sleep(75);
                 var minimizedNow = current
                     .Where(w =>
                     {
@@ -441,9 +596,96 @@ namespace ShowDesktopOneMonitor
 
                 // Issue #17: hand activation to the desktop so the next
                 // Alt+Tab starts from the desktop, most-recent-first.
-                try { WindowApi.FocusDesktop(screen); }
-                catch (Exception ex) { LogError(ex, "Focusing the desktop"); }
+                // Only do this if focus belonged to this monitor, and wait
+                // until the Win key is released so changing foreground to
+                // explorer.exe cannot trigger the Start menu.
+                if (focusWasOnTargetScreen)
+                {
+                    if (!WindowApi.IsWinKeyDown())
+                    {
+                        try { WindowApi.FocusDesktop(screen); }
+                        catch (Exception ex) { LogError(ex, "Focusing the desktop"); }
+                    }
+                    else
+                    {
+                        ScheduleFocusDesktopAfterWinRelease(screen, sequence);
+                    }
+                }
             }
+        }
+
+        private void ScheduleFocusDesktopAfterWinRelease(Screen screen, long sequence)
+        {
+            Task.Run(async () =>
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    if (_disposed || sequence != _toggleSequence)
+                        return;
+                    if (!WindowApi.IsWinKeyDown())
+                        break;
+                    await Task.Delay(25).ConfigureAwait(false);
+                }
+
+                if (_disposed || sequence != _toggleSequence || WindowApi.IsWinKeyDown())
+                    return;
+
+                _hotKeys.QueueUiAction(() =>
+                {
+                    if (_disposed || sequence != _toggleSequence)
+                        return;
+                    try { WindowApi.FocusDesktop(screen); }
+                    catch (Exception ex) { LogError(ex, "Focusing the desktop"); }
+                });
+            });
+        }
+
+        private static bool IsStillVisibleUnminimized(WindowHandle handle)
+        {
+            try
+            {
+                return handle.IsValidWindow() &&
+                       handle.IsVisibleWindow() &&
+                       !handle.IsMinimizedWindow();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsWindowDisabled(WindowHandle handle)
+        {
+            try
+            {
+                return handle.GetWindowStyles().HasFlag(WindowStyles.Disabled);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void WaitForMinimize(List<DesktopWindowID> windows, int maxWaitMs)
+        {
+            var targets = windows.Where(w => w.WindowStyle == WindowStyles.Visible).ToList();
+            if (targets.Count == 0)
+                return;
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < maxWaitMs)
+            {
+                bool anyPending = targets.Any(w => IsStillVisibleUnminimized(w.SourceHandleObj));
+                if (!anyPending)
+                    return;
+                Thread.Sleep(25);
+            }
+        }
+
+        private static string SafeClassName(WindowHandle handle)
+        {
+            try { return handle.GetClassName(); }
+            catch { return "?"; }
         }
 
         private List<WindowHandle> GetWindowsOnScreen(Screen screen)

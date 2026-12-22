@@ -19,20 +19,21 @@ namespace ShowDesktopOneMonitor
         private readonly Label _currentLabel;
         private readonly CheckBox _startupCheck;
         private readonly CheckBox _adminCheck;
+        private readonly CheckBox _updateCheck;
         private bool _capturing;
         private Keys _customKey = Keys.D1;
         private KeyModifiers _customModifiers = KeyModifiers.Alt;
 
         public AppSettings? ResultSettings { get; private set; }
 
-        public SettingsForm(AppSettings current)
+        public SettingsForm(AppSettings current, Action? onCheckForUpdates = null)
         {
             Text = "Show Desktop on One Monitor - Settings";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new System.Drawing.Size(460, 364);
+            ClientSize = new System.Drawing.Size(460, 408);
             KeyPreview = true;
 
             var title = new Label
@@ -122,11 +123,38 @@ namespace ShowDesktopOneMonitor
             };
             Controls.Add(note);
 
+            _updateCheck = new CheckBox
+            {
+                Text = "Check for updates automatically on startup",
+                Location = new System.Drawing.Point(16, 308),
+                Size = new System.Drawing.Size(300, 24),
+                Checked = current.CheckForUpdates,
+            };
+            Controls.Add(_updateCheck);
+
+            var checkUpdatesButton = new Button
+            {
+                Text = "Check for updates",
+                Location = new System.Drawing.Point(322, 306),
+                Size = new System.Drawing.Size(122, 26),
+            };
+            checkUpdatesButton.Click += (s, e) => onCheckForUpdates?.Invoke();
+            Controls.Add(checkUpdatesButton);
+
+            var versionLabel = new Label
+            {
+                Text = $"Version {Updater.CurrentVersionText}",
+                Location = new System.Drawing.Point(16, 372),
+                Size = new System.Drawing.Size(200, 20),
+                ForeColor = System.Drawing.SystemColors.GrayText,
+            };
+            Controls.Add(versionLabel);
+
             var saveButton = new Button
             {
                 Text = "Save",
                 DialogResult = DialogResult.None,
-                Location = new System.Drawing.Point(268, 322),
+                Location = new System.Drawing.Point(268, 366),
                 Size = new System.Drawing.Size(84, 30),
             };
             saveButton.Click += (s, e) =>
@@ -141,7 +169,7 @@ namespace ShowDesktopOneMonitor
             var cancelButton = new Button
             {
                 Text = "Cancel",
-                Location = new System.Drawing.Point(360, 322),
+                Location = new System.Drawing.Point(360, 366),
                 Size = new System.Drawing.Size(84, 30),
             };
             cancelButton.Click += (s, e) =>
@@ -188,6 +216,7 @@ namespace ShowDesktopOneMonitor
             {
                 StartWithWindows = _startupCheck.Checked,
                 RunAsAdministrator = _adminCheck.Checked,
+                CheckForUpdates = _updateCheck.Checked,
             };
 
             switch (_presetBox.SelectedIndex)

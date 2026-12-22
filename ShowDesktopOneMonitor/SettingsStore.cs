@@ -35,6 +35,9 @@ namespace ShowDesktopOneMonitor
         /// </summary>
         public bool RunAsAdministrator { get; set; }
 
+        /// <summary>Check GitHub releases automatically on startup.</summary>
+        public bool CheckForUpdates { get; set; } = true;
+
         public static AppSettings Default => new AppSettings();
 
         [System.Text.Json.Serialization.JsonIgnore]

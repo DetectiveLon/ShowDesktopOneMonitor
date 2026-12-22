@@ -54,6 +54,27 @@ namespace FrigoTab {
             if( IsMinimizedWindow() ) {
                 ShowWindow(this, ShowWindowCommand.Restore);
             }
+
+            // Attach to the current foreground window's thread briefly so
+            // SetForegroundWindow succeeds instead of flashing the taskbar
+            // button due to Windows' foreground lock timeout.
+            WindowHandle fg = GetForegroundWindow();
+            uint fgThread = fg != Null ? GetWindowThreadProcessId(fg, out _) : 0;
+            uint currentThread = GetCurrentThreadId();
+            if (fgThread != 0 && fgThread != currentThread &&
+                AttachThreadInput(currentThread, fgThread, true))
+            {
+                try
+                {
+                    SetForegroundWindow(this);
+                }
+                finally
+                {
+                    AttachThreadInput(currentThread, fgThread, false);
+                }
+                return;
+            }
+
             SetForegroundWindow(this);
         }
         public void SetMinimizeWindow ()
@@ -79,7 +100,10 @@ namespace FrigoTab {
         public void SetRestoreWindow ()
         {
             if (IsValidWindow() && IsMinimizedWindow()) {
-                ShowWindowAsync(this, ShowWindowCommand.Restore);
+                // SW_SHOWNOACTIVATE restores both normal and maximized windows
+                // without fighting for foreground activation (which causes
+                // taskbar buttons to flash orange when restoring multiple apps).
+                ShowWindowAsync(this, ShowWindowCommand.ShowNoActivate);
             }
         }
 
@@ -136,6 +160,7 @@ namespace FrigoTab {
             ShowNormal = 1,
             ShowMinimized = 2,
             ShowMaximized = 3,
+            ShowNoActivate = 4,
             Minimize = 6,
             ShowMinNoActive = 7,
             Restore = 9,
@@ -192,6 +217,15 @@ namespace FrigoTab {
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow (WindowHandle hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId (WindowHandle hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput (uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId ();
 
         [DllImport("user32.dll")]
         private static extern bool PostMessage (WindowHandle hWnd, WindowMessages msg, IntPtr wParam, IntPtr lParam);

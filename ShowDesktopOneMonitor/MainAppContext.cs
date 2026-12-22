@@ -499,6 +499,10 @@ namespace ShowDesktopOneMonitor
                 RestoreWindows(previous);
                 _prevByScreen.Remove(screen.DeviceName);
 
+                // Give restored windows a brief moment to complete
+                // SW_SHOWNOACTIVATE before handing foreground to the topmost one.
+                Thread.Sleep(50);
+
                 // Hand activation back to the topmost restored window.
                 try
                 {
@@ -540,9 +544,9 @@ namespace ShowDesktopOneMonitor
                 MinimizeWindows(current);
 
                 // Poll briefly instead of sleeping blindly, so fast windows
-                // complete immediately and slower game windows get a fair
-                // chance to report minimized.
-                WaitForMinimize(current, maxWaitMs: 150);
+                // complete immediately and slower Electron/browser windows
+                // finish their minimize animation without hitting ForceMinimize.
+                WaitForMinimize(current, maxWaitMs: 250);
 
                 // Fallback for stubborn borderless/windowed-fullscreen games
                 // (e.g., Unreal Engine titles like Valorant) that ignore

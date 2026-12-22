@@ -176,28 +176,15 @@ namespace FrigoTab
             if (GetWindow(handle, 4 /* GW_OWNER */) != IntPtr.Zero)
                 return false;
 
-            // Must be able to be minimized/shown normally; skip tiny/invisible
-            // tool windows. Check whether the window covers almost the whole
-            // monitor it belongs to.
-            if (!GetWindowRect(handle, out RawRect rect))
-                return false;
-
-            int width = rect.Right - rect.Left;
-            int height = rect.Bottom - rect.Top;
-            if (width <= 0 || height <= 0)
+            // Use GetWindowPlacement().NormalPosition when minimized so a
+            // borderless fullscreen window stays matched across minimize ->
+            // restore toggles instead of vanishing at (-32000, -32000).
+            System.Drawing.Size size = handle.GetRect().Size();
+            if (size.Width <= 0 || size.Height <= 0)
                 return false;
 
             System.Drawing.Rectangle screenBounds = handle.GetScreen().Bounds;
-            return width >= screenBounds.Width - 2 && height >= screenBounds.Height - 2;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RawRect
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
+            return size.Width >= screenBounds.Width - 2 && size.Height >= screenBounds.Height - 2;
         }
 
         private static bool HasVisiblePopup(WindowHandle handle)
@@ -253,9 +240,6 @@ namespace FrigoTab
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(WindowHandle hWnd, uint uCmd);
-
-        [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(WindowHandle hWnd, out RawRect lpRect);
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(WindowHandle hWnd, WindowAttribute dwAttribute, out int pvAttribute, int cbAttribute);

@@ -14,6 +14,8 @@ only affects the current monitor. Also described as show desktop on one
 screen, minimize windows on the current monitor only, or multi-monitor
 show desktop.*
 
+![Demo: Win+Shift+D minimizes only the windows on the cursor monitor, pressing it again restores them](docs/demo.gif)
+
 ## Features
 
 - Press the shortcut to minimize every window on the cursor's monitor.

@@ -103,44 +103,177 @@ public class ToggleLogicTests
 
 public class WinDHookLogicTests
 {
+    private static WinDDecision Down(
+        WinDHookState state, int vk,
+        bool leftWin = false, bool rightWin = false, bool repeat = false) =>
+        WinDHookLogic.OnKeyDown(state, vk, leftWin, rightWin, repeat);
+
+    private static WinDDecision Up(WinDHookState state, int vk) =>
+        WinDHookLogic.OnKeyUp(state, vk);
+
     [Fact]
     public void ShiftDAloneNeverTriggersWinD()
     {
         // Issue #20: after Win+L unlock, tracked Win state went stale and
-        // plain Shift+D fired. The decision must trust only the live
-        // async Win state, never remembered state.
-        Assert.Equal(WinDDecision.PassThrough,
-            WinDHookLogic.OnKeyDown(WinDHook.VkD, winDownAsync: false, alreadyTriggered: false));
+        // plain Shift+D fired. Triggering trusts only live async Win state.
+        var state = new WinDHookState();
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkD));
+        Assert.False(state.SwallowDUp);
+        Assert.Equal(WinDDecision.PassThrough, Up(state, WinDHook.VkD));
     }
 
     [Fact]
-    public void WinPlusDFirstPressTriggersAndSwallows()
+    public void WinPlusDFirstPressTriggersAndSwallowsOnlyD()
     {
-        Assert.Equal(WinDDecision.TriggerAndSwallow,
-            WinDHookLogic.OnKeyDown(WinDHook.VkD, winDownAsync: true, alreadyTriggered: false));
+        var state = new WinDHookState();
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkLWin, leftWin: true));
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.True(state.LeftWinDown);
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.False(state.RightWinNeedsMask);
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
     }
 
     [Fact]
     public void WinPlusDAutoRepeatIsSwallowedWithoutRetriggering()
     {
-        Assert.Equal(WinDDecision.Swallow,
-            WinDHookLogic.OnKeyDown(WinDHook.VkD, winDownAsync: true, alreadyTriggered: true));
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.Equal(WinDDecision.Swallow, Down(state, WinDHook.VkD, leftWin: true, repeat: true));
+        Assert.Equal(WinDDecision.Swallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
     }
 
     [Fact]
-    public void WinKeyUpIsSwallowedAfterWinDSoStartMenuDoesNotOpen()
+    public void WinKeyUpIsNeverSwallowedAndInjectsMenuMaskInstead()
     {
-        Assert.Equal(WinDDecision.Swallow,
-            WinDHookLogic.OnKeyUp(WinDHook.VkLWin, suppressWinUp: true, swallowDUp: false));
-        Assert.Equal(WinDDecision.PassThrough,
-            WinDHookLogic.OnKeyUp(WinDHook.VkLWin, suppressWinUp: false, swallowDUp: false));
+        // Upstream issue #18: swallowing the Win key-up left foreground apps
+        // with a stuck Win modifier (Ctrl+C became Win+Ctrl+C, Alt+Tab broke).
+        // The Win key-up must always pass through paired with its key-down;
+        // a 0xE8 menu mask key suppresses the Start menu instead.
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+        Assert.False(state.LeftWinDown);
+        Assert.False(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.PassThrough, Up(state, WinDHook.VkLWin));
+    }
+
+    [Fact]
+    public void MenuMaskIsTrackedPerWinSide()
+    {
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkRWin, rightWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, rightWin: true));
+        Assert.True(state.RightWinNeedsMask);
+        Assert.False(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkRWin));
+
+        // A plain Win key press afterwards needs no mask.
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkRWin, rightWin: true));
+        Assert.Equal(WinDDecision.PassThrough, Up(state, WinDHook.VkRWin));
+    }
+
+    [Fact]
+    public void ReleasingOtherWinKeyDoesNotDisarmStillHeldWinSide()
+    {
+        // The old single _suppressWinUp flag was cleared by whichever Win
+        // key came up first, leaving the still-held side unmasked.
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Down(state, WinDHook.VkRWin, leftWin: true, rightWin: true);
+        WinDDecision otherUp = Up(state, WinDHook.VkRWin);
+        Assert.NotEqual(WinDDecision.Swallow, otherUp);
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+    }
+
+    [Fact]
+    public void BothWinKeysHeldAtTriggerGetTheirOwnMenuMask()
+    {
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Down(state, WinDHook.VkRWin, leftWin: true, rightWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow,
+            Down(state, WinDHook.VkD, leftWin: true, rightWin: true));
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.True(state.RightWinNeedsMask);
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkRWin));
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+    }
+
+    [Fact]
+    public void SecondWinPressWhileDStillHeldIsMaskedWithoutRetriggering()
+    {
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkLWin, leftWin: true));
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
+
+        // Releasing D clears the chord so the next Win+D triggers again.
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkLWin, leftWin: true));
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+    }
+
+    [Fact]
+    public void DReleasedBeforeWinStillMasksHeldWinKey()
+    {
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
+        Assert.True(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.InjectMenuMask, Up(state, WinDHook.VkLWin));
+    }
+
+    [Fact]
+    public void PlainDPressAndAutoRepeatPassThrough()
+    {
+        var state = new WinDHookState();
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkD));
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkD, repeat: true));
+        Assert.Equal(WinDDecision.PassThrough, Up(state, WinDHook.VkD));
+        Assert.False(state.SwallowDUp);
+    }
+
+    [Fact]
+    public void StaleRememberedWinStateIsClearedByLiveAsyncState()
+    {
+        var state = new WinDHookState();
+        Down(state, WinDHook.VkLWin, leftWin: true);
+        Assert.Equal(WinDDecision.TriggerAndSwallow, Down(state, WinDHook.VkD, leftWin: true));
+        // Simulate a missed Win key-up (lock screen / secure desktop): the
+        // next physical keydown with no Win held live clears remembered state.
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkX, leftWin: false));
+        Assert.False(state.LeftWinDown);
+        Assert.False(state.LeftWinNeedsMask);
+        Assert.Equal(WinDDecision.Swallow, Up(state, WinDHook.VkD));
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkD, leftWin: false));
     }
 
     [Fact]
     public void OtherKeysAlwaysPassThrough()
     {
-        Assert.Equal(WinDDecision.PassThrough,
-            WinDHookLogic.OnKeyDown(WinDHook.VkX, winDownAsync: true, alreadyTriggered: false));
+        var state = new WinDHookState();
+        Assert.Equal(WinDDecision.PassThrough, Down(state, WinDHook.VkX, leftWin: true));
+        Assert.Equal(WinDDecision.PassThrough, Up(state, WinDHook.VkX));
+        state.Reset();
+        Assert.False(state.LeftWinDown);
+        Assert.False(state.RightWinDown);
+        Assert.False(state.LeftWinNeedsMask);
+        Assert.False(state.RightWinNeedsMask);
+        Assert.False(state.DDown);
+        Assert.False(state.SwallowDUp);
     }
 }
 

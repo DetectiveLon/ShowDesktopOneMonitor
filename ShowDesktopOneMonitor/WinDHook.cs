@@ -9,38 +9,156 @@ namespace ShowDesktopOneMonitor
         PassThrough,
         TriggerAndSwallow,
         Swallow,
+        /// <summary>
+        /// Inject the unassigned menu mask key (0xE8) while a Win key is still
+        /// logically down, then pass this Win key-up through to Windows.
+        /// </summary>
+        InjectMenuMask,
     }
 
     /// <summary>
-    /// Pure decision logic for the Win+D override hook. Kept separate from
-    /// the Win32 hook procedure so it can be unit tested.
+    /// Mutable key state for the Win+D override hook, kept separate from
+    /// Win32 so transitions can be unit tested. Win key state is tracked per
+    /// side (LWin / RWin) because releasing one Win key must never clear the
+    /// mask pending for the other still-held side.
+    /// </summary>
+    public sealed class WinDHookState
+    {
+        public bool LeftWinDown { get; internal set; }
+        public bool RightWinDown { get; internal set; }
+        public bool LeftWinNeedsMask { get; internal set; }
+        public bool RightWinNeedsMask { get; internal set; }
+        public bool DDown { get; internal set; }
+        public bool SwallowDUp { get; internal set; }
+
+        public void Reset()
+        {
+            LeftWinDown = false;
+            RightWinDown = false;
+            LeftWinNeedsMask = false;
+            RightWinNeedsMask = false;
+            DDown = false;
+            SwallowDUp = false;
+        }
+    }
+
+    /// <summary>
+    /// Pure decision logic for the Win+D override hook.
     ///
-    /// The important detail for upstream issue #20: the trigger decision
-    /// trusts only the live Win-key state queried with GetAsyncKeyState at
-    /// event time, never a remembered "Win is down" flag. Remembered state
-    /// went stale when the session was locked with Win+L (the key-up was
-    /// delivered on the secure desktop), and plain Shift+D started firing.
+    /// Two rules drive the state transitions:
+    /// 1. Triggering trusts only the live Win-key state queried with
+    ///    GetAsyncKeyState at event time, never remembered "Win is down"
+    ///    state (upstream issue #20: Win+L lock/unlock went stale and plain
+    ///    Shift+D started firing).
+    /// 2. Physical Win key-down and key-up are NEVER swallowed. Swallowing
+    ///    the Win key-up left foreground apps with Win stuck as a modifier,
+    ///    turning Ctrl+C into Win+Ctrl+C and breaking Alt+Tab (upstream
+    ///    issue #18). Instead, a 0xE8 menu mask key is injected right before
+    ///    the Win key-up is passed through, so Windows treats the chord as
+    ///    used and does not open the Start menu.
     /// </summary>
     public static class WinDHookLogic
     {
-        public static WinDDecision OnKeyDown(int vk, bool winDownAsync, bool alreadyTriggered)
+        public static WinDDecision OnKeyDown(
+            WinDHookState state, int vk,
+            bool leftWinAsync, bool rightWinAsync, bool repeat = false)
         {
+            if (state == null)
+                throw new ArgumentNullException(nameof(state));
+
+            // Live async state is authoritative. If neither Win key is down,
+            // any remembered Win state is stale and must not arm masking.
+            if (!leftWinAsync && !rightWinAsync)
+            {
+                state.LeftWinDown = false;
+                state.RightWinDown = false;
+                state.LeftWinNeedsMask = false;
+                state.RightWinNeedsMask = false;
+            }
+
+            if (vk == WinDHook.VkLWin)
+            {
+                state.LeftWinDown = true;
+                if (state.SwallowDUp)
+                    state.LeftWinNeedsMask = true;
+                return WinDDecision.PassThrough;
+            }
+
+            if (vk == WinDHook.VkRWin)
+            {
+                state.RightWinDown = true;
+                if (state.SwallowDUp)
+                    state.RightWinNeedsMask = true;
+                return WinDDecision.PassThrough;
+            }
+
             if (vk != WinDHook.VkD)
                 return WinDDecision.PassThrough;
 
-            if (!winDownAsync)
+            // Auto-repeat (or another D key-down while D is still held) must
+            // never retrigger the toggle, and a D we swallowed must stay
+            // swallowed until its key-up so apps never see an orphan D up.
+            if (state.DDown || repeat)
+            {
+                state.DDown = true;
+                return state.SwallowDUp ? WinDDecision.Swallow : WinDDecision.PassThrough;
+            }
+
+            state.DDown = true;
+            if (!leftWinAsync && !rightWinAsync)
                 return WinDDecision.PassThrough;
 
-            return alreadyTriggered ? WinDDecision.Swallow : WinDDecision.TriggerAndSwallow;
+            if (leftWinAsync)
+            {
+                state.LeftWinDown = true;
+                state.LeftWinNeedsMask = true;
+            }
+            if (rightWinAsync)
+            {
+                state.RightWinDown = true;
+                state.RightWinNeedsMask = true;
+            }
+            state.SwallowDUp = true;
+            return WinDDecision.TriggerAndSwallow;
         }
 
-        public static WinDDecision OnKeyUp(int vk, bool suppressWinUp, bool swallowDUp)
+        public static WinDDecision OnKeyUp(WinDHookState state, int vk)
         {
-            if (vk == WinDHook.VkLWin || vk == WinDHook.VkRWin)
-                return suppressWinUp ? WinDDecision.Swallow : WinDDecision.PassThrough;
+            if (state == null)
+                throw new ArgumentNullException(nameof(state));
+
+            if (vk == WinDHook.VkLWin)
+            {
+                state.LeftWinDown = false;
+                bool needsMask = state.LeftWinNeedsMask;
+                state.LeftWinNeedsMask = false;
+                return needsMask ? WinDDecision.InjectMenuMask : WinDDecision.PassThrough;
+            }
+
+            if (vk == WinDHook.VkRWin)
+            {
+                state.RightWinDown = false;
+                bool needsMask = state.RightWinNeedsMask;
+                state.RightWinNeedsMask = false;
+                return needsMask ? WinDDecision.InjectMenuMask : WinDDecision.PassThrough;
+            }
 
             if (vk == WinDHook.VkD)
-                return swallowDUp ? WinDDecision.Swallow : WinDDecision.PassThrough;
+            {
+                state.DDown = false;
+                bool swallow = state.SwallowDUp;
+                state.SwallowDUp = false;
+                if (swallow)
+                {
+                    // If D was released before Win, the held Win keys still
+                    // need a menu mask on their upcoming key-up.
+                    if (state.LeftWinDown)
+                        state.LeftWinNeedsMask = true;
+                    if (state.RightWinDown)
+                        state.RightWinNeedsMask = true;
+                }
+                return swallow ? WinDDecision.Swallow : WinDDecision.PassThrough;
+            }
 
             return WinDDecision.PassThrough;
         }
@@ -51,8 +169,8 @@ namespace ShowDesktopOneMonitor
     /// "Win+D" as the shortcut. Win+D cannot be taken over with
     /// RegisterHotKey because it is a reserved shell shortcut, so the
     /// hook watches for D while a Win key is physically down, swallows
-    /// that D press (and the following Win key-up, which is what stops
-    /// the Start menu from opening), and fires the toggle.
+    /// that D press, injects an unassigned menu mask key (0xE8) before
+    /// releasing Win so the Start menu stays closed, and queues the toggle.
     ///
     /// Install this type on a thread with a message pump (the main UI
     /// thread), as low-level hooks require one.
@@ -77,14 +195,13 @@ namespace ShowDesktopOneMonitor
         private const int WM_SYSKEYDOWN = 0x0104;
         private const int WM_SYSKEYUP = 0x0105;
         private const int LLKHF_INJECTED = 0x10;
+        private const int LLKHF_REPEAT = 0x40;
         private const uint INPUT_KEYBOARD = 1;
         private const uint KEYEVENTF_KEYUP = 0x0002;
 
         private readonly LowLevelKeyboardProc _proc;
+        private readonly WinDHookState _state = new WinDHookState();
         private IntPtr _hookHandle = IntPtr.Zero;
-        private bool _triggeredForPress;
-        private bool _suppressWinUp;
-        private bool _swallowDUp;
 
         public event Action? Triggered;
 
@@ -128,12 +245,7 @@ namespace ShowDesktopOneMonitor
         /// because key events delivered while the lock screen owns the
         /// desktop can leave stale flags behind (upstream issue #20).
         /// </summary>
-        public void ResetState()
-        {
-            _triggeredForPress = false;
-            _suppressWinUp = false;
-            _swallowDUp = false;
-        }
+        public void ResetState() => _state.Reset();
 
         public void Dispose() => Uninstall();
 
@@ -149,26 +261,19 @@ namespace ShowDesktopOneMonitor
                 bool isDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
                 bool isUp = message == WM_KEYUP || message == WM_SYSKEYUP;
 
+                // Injected events (including our own 0xE8 mask) always pass
+                // through untouched.
                 if (!injected && isDown)
                 {
-                    bool winAsync =
-                        (GetAsyncKeyState(VkLWin) & 0x8000) != 0 ||
-                        (GetAsyncKeyState(VkRWin) & 0x8000) != 0;
+                    bool leftAsync = (GetAsyncKeyState(VkLWin) & 0x8000) != 0;
+                    bool rightAsync = (GetAsyncKeyState(VkRWin) & 0x8000) != 0;
+                    bool repeat = (flags & LLKHF_REPEAT) != 0;
 
                     WinDDecision decision =
-                        WinDHookLogic.OnKeyDown(vk, winAsync, _triggeredForPress);
+                        WinDHookLogic.OnKeyDown(_state, vk, leftAsync, rightAsync, repeat);
 
                     if (decision == WinDDecision.TriggerAndSwallow)
                     {
-                        _triggeredForPress = true;
-                        _swallowDUp = true;
-
-                        // Send an unassigned menu mask key (0xE8) while Win is
-                        // down so releasing Win never triggers the Start menu
-                        // and Win itself never gets stuck down. Only fall back
-                        // to suppressing Win key-up if SendInput fails.
-                        _suppressWinUp = !SendMenuMaskKey();
-
                         try
                         {
                             // Never run the toggle inside the hook:
@@ -190,18 +295,23 @@ namespace ShowDesktopOneMonitor
                 }
                 else if (!injected && isUp)
                 {
-                    WinDDecision decision =
-                        WinDHookLogic.OnKeyUp(vk, _suppressWinUp, _swallowDUp);
+                    WinDDecision decision = WinDHookLogic.OnKeyUp(_state, vk);
 
-                    if (vk == VkD)
+                    if (decision == WinDDecision.InjectMenuMask)
                     {
-                        _triggeredForPress = false;
-                        _swallowDUp = false;
+                        // Send 0xE8 down+up while this Win key is still
+                        // logically down and before CallNextHookEx passes
+                        // the Win key-up along. Windows sees an intervening
+                        // key in the Win chord and does not open Start.
+                        // Never swallow the Win key-up: apps need the paired
+                        // up event to release their Win modifier state.
+                        // Note: on an elevated foreground window, SendInput
+                        // from a non-elevated process can be blocked by UIPI;
+                        // in that case Windows may still open Start, but
+                        // swallowing Win-up would be worse (stuck Win key).
+                        SendMenuMaskKey();
                     }
-                    if (vk == VkLWin || vk == VkRWin)
-                        _suppressWinUp = false;
-
-                    if (decision == WinDDecision.Swallow)
+                    else if (decision == WinDDecision.Swallow)
                         return (IntPtr)1;
                 }
             }

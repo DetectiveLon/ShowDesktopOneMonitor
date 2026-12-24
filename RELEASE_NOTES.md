@@ -1,4 +1,4 @@
-## Show Desktop on One Monitor [[VERSION]]
+## Show Desktop on One Monitor v[[VERSION]]
 
 ### Fixes
 

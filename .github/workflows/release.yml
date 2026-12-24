@@ -40,7 +40,8 @@ jobs:
         shell: pwsh
         run: |
           $notes = Get-Content -LiteralPath "RELEASE_NOTES.md" -Raw
-          $notes = $notes -replace [regex]::Escape("[[VERSION]]"), "${{ github.ref_name }}"
+          $bareVersion = "${{ github.ref_name }}" -replace '^v', ''
+          $notes = $notes -replace [regex]::Escape("[[VERSION]]"), $bareVersion
           Set-Content -LiteralPath "release-notes.generated.md" -Value $notes -Encoding utf8
 
       - name: Create GitHub release

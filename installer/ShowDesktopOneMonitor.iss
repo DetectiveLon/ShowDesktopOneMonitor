@@ -4,7 +4,7 @@
 ; self-contained single-file publish in ..\publish\ShowDesktopOneMonitor.exe
 
 #ifndef AppVersion
-  #define AppVersion "2.2.2"
+  #define AppVersion "2.2.3"
 #endif
 
 #define AppName "Show Desktop on One Monitor"

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -8,9 +8,9 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>ShowDesktopOneMonitor</RootNamespace>
     <AssemblyName>ShowDesktopOneMonitor</AssemblyName>
-    <Version>2.2.2</Version>
-    <AssemblyVersion>2.2.2.0</AssemblyVersion>
-    <FileVersion>2.2.2.0</FileVersion>
+    <Version>2.2.3</Version>
+    <AssemblyVersion>2.2.3.0</AssemblyVersion>
+    <FileVersion>2.2.3.0</FileVersion>
     <Product>Show Desktop on One Monitor</Product>
     <Description>Show the desktop (minimize or restore windows) only on the monitor where the cursor is.</Description>
     <Authors>DetectiveLon (fork of ruzrobert/ShowDesktopOneMonitor)</Authors>
